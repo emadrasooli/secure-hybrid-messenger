@@ -1,0 +1,84 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "secure-hybrid-messenger"
+version = "0.1.0"
+description = "A cross-platform desktop end-to-end encrypted messenger (X3DH + symmetric ratchet). Bachelor's monograph project."
+readme = "README.md"
+requires-python = ">=3.11,<3.13"
+license = { text = "MIT" }
+authors = [{ name = "monograph" }]
+keywords = ["e2ee", "x3dh", "messenger", "cryptography", "x25519", "ed25519"]
+classifiers = [
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Operating System :: OS Independent",
+    "Topic :: Security :: Cryptography",
+]
+
+# Runtime dependencies. Pinned for reproducibility across Linux / Windows / macOS.
+# requirements.txt mirrors this list for plain `pip install -r requirements.txt`.
+dependencies = [
+    # ---- Cryptography (NO RSA, NO PyCryptodome) ----
+    "cryptography==44.0.0",   # HKDF, AES-256-GCM
+    "PyNaCl==1.5.0",          # libsodium: X25519, Ed25519
+    "argon2-cffi==23.1.0",    # Argon2id (local keystore KDF, later session)
+
+    # ---- Cross-platform paths ----
+    "platformdirs==4.3.6",
+
+    # ---- Validation / wire models ----
+    "pydantic==2.10.4",
+
+    # ---- UI (session 3) ----
+    "flet==0.25.2",
+
+    # ---- Server (session 2) ----
+    "fastapi==0.115.6",
+    "uvicorn[standard]==0.34.0",
+    "websockets==14.1",
+
+    # ---- Encrypted local storage (code in session 4; included now so CI
+    #      verifies the prebuilt wheels install on Linux AND Windows) ----
+    "sqlcipher3-wheels==0.5.4",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest==8.3.4",
+    "pytest-asyncio==0.25.2",
+    "mypy==1.14.1",
+]
+
+[project.urls]
+Homepage = "https://example.com/secure-hybrid-messenger"
+
+[tool.setuptools]
+packages = ["shared", "crypto_core", "platform_paths", "server", "client"]
+
+[tool.pytest.ini_options]
+minversion = "8.0"
+testpaths = ["tests"]
+addopts = "-ra"
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+
+[tool.mypy]
+python_version = "3.11"
+warn_unused_configs = true
+warn_redundant_casts = true
+warn_unused_ignores = false
+no_implicit_reexport = true
+
+# crypto_core must pass `mypy --strict`. We enable strict for it explicitly so it
+# is enforced even if the rest of the tree is not yet fully annotated.
+[[tool.mypy.overrides]]
+module = "crypto_core.*"
+strict = true
+
+# PyNaCl ships partial type information; silence "missing stubs" noise for it.
+[[tool.mypy.overrides]]
+module = ["nacl.*"]
+ignore_missing_imports = true
