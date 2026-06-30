@@ -83,7 +83,9 @@ def _open_connection(
     if not force_fallback:
         try:
             import sqlcipher3
-        except ImportError:
+        except (ImportError, OSError):
+            # Not installed, or its native library failed to load (e.g. a packaged
+            # build without the extension) — degrade to the documented fallback.
             logger.warning("sqlcipher3 unavailable; using plain sqlite3 + AES-GCM fallback")
         else:
             conn: Any = sqlcipher3.connect(str(db_path), check_same_thread=False)

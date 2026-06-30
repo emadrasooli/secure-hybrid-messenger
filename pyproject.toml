@@ -51,6 +51,12 @@ dev = [
     "pytest-asyncio==0.25.2",
     "mypy==1.14.1",
 ]
+# Tooling to package the desktop app into a standalone executable (session 5).
+# `flet pack` wraps PyInstaller; flet-cli provides the `flet` command in CI.
+build = [
+    "pyinstaller>=6.10,<7",
+    "flet-cli==0.25.2",
+]
 
 [project.urls]
 Homepage = "https://example.com/secure-hybrid-messenger"

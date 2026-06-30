@@ -13,10 +13,11 @@ while being developed primarily on Ubuntu 24.04 in VS Code, with best-effort mac
 support. Cross-platform correctness is enforced from the first commit: all paths go
 through `pathlib` + `platformdirs`, all file I/O is explicitly UTF-8, line endings
 are pinned to LF via `.gitattributes`, and a GitHub Actions matrix runs the whole
-test suite on **Ubuntu and Windows** (Python 3.11 and 3.12) on every push. This
-first session delivers the protocol spec, the cryptographic core, the wire-message
-schemas, cross-platform path helpers, the test suite, and CI — **no UI, server, or
-networking code yet** (those arrive in later sessions).
+test suite on **Ubuntu and Windows** (Python 3.11 and 3.12) on every push. The
+project now spans the full stack: the protocol spec and cryptographic core, the
+honest-but-curious relay server, a CLI client and a **Flet desktop GUI**, encrypted
+local storage (SQLCipher with a documented fallback), and a packaging workflow that
+produces standalone Linux and Windows executables.
 
 ---
 
@@ -171,24 +172,70 @@ put a TLS-terminating reverse proxy in front for `wss://`. The `--keystore`
 directories above are just for trying two identities on one machine; omit
 `--keystore` to use the OS-standard location via `platform_paths`.
 
-> The keystore holds the identity private key in **plaintext** in session 2
-> (`# TODO: encrypt in session 4`). The `.keystore-*` dirs and `*.key` files are
-> gitignored.
+---
+
+## Running the desktop app (Flet GUI)
+
+The graphical client renders a native window on Linux, Windows, and macOS. Start a
+relay first (`python -m server`), then launch the GUI:
+
+```bash
+python -m client.ui
+```
+
+In the window: enter a **user id**, the **relay URL** (default
+`ws://127.0.0.1:8765/ws`), and a **keystore passphrase**, then **Connect**. Add a
+contact by user id, select it, and chat. The fingerprint button opens a dialog to
+compare a contact's fingerprint out-of-band and mark it verified; if a contact's
+identity key ever changes, the UI shows a prominent warning (TOFU). Identity, keys,
+sessions, and full message history are persisted **encrypted at rest** and restored
+on the next launch.
+
+To try two identities on one machine, run two instances with different user ids
+(each gets its own per-user encrypted store). The same passphrase unlocks the same
+user's store across restarts.
+
+> Storage uses SQLCipher (whole-database encryption) when its prebuilt wheel is
+> available, and otherwise falls back automatically to plain `sqlite3` with
+> application-level AES-256-GCM on every sensitive value. The passphrase is run
+> through Argon2id; it is never stored.
+
+---
+
+## Building standalone executables
+
+The desktop app packages into a single self-contained executable with
+[`flet pack`](https://flet.dev) (which wraps PyInstaller). **PyInstaller cannot
+cross-compile**, so each OS is built on its own machine.
+
+```bash
+pip install ".[build]"                       # pyinstaller + flet-cli
+flet pack desktop_app.py --name SecureHybridMessenger -y
+# -> dist/SecureHybridMessenger        (Linux/macOS)
+# -> dist/SecureHybridMessenger.exe    (Windows)
+```
+
+For the Windows `.exe` without a Windows machine, push to GitHub: the
+[build workflow](.github/workflows/build.yml) builds the app on both
+`ubuntu-latest` and `windows-latest` and uploads each as a downloadable artifact
+(it runs on pushes to `main`, on `v*` tags, and on manual dispatch).
+
+> The keystore holds secrets **encrypted at rest** (session 4). Keystore
+> directories, `*.key`, `*.db`, `dist/`, and `build/` are all gitignored.
 
 ---
 
 ## Cross-platform development notes
 
 - **Day-to-day development** happens on Ubuntu in VS Code. The Flet UI window
-  (later session) renders natively on the Ubuntu desktop.
+  renders natively on the Ubuntu desktop (`python -m client.ui`).
 - **Windows verification** happens via (a) GitHub Actions CI on every push, and
   (b) periodic manual testing in a Windows 10/11 VM. Microsoft provides free
   90-day evaluation VMs at
   <https://developer.microsoft.com/windows/downloads/virtual-machines>.
-- The **final Windows `.exe`** is built with PyInstaller. **PyInstaller cannot
-  cross-compile** — the `.exe` must be built on a Windows machine. The GitHub
-  Actions Windows runner counts and is the recommended path (build workflow in a
-  later session).
+- The **Windows `.exe`** is built with PyInstaller (via `flet pack`). **PyInstaller
+  cannot cross-compile** — the `.exe` must be built on Windows; the GitHub Actions
+  `windows-latest` runner does this in [build.yml](.github/workflows/build.yml).
 - **Never commit OS-specific paths.** All user-data locations (keystore, database,
   logs, config) resolve through the `platform_paths` helpers, which wrap
   `platformdirs`. Never hardcode `/tmp`, `C:\`, `~/`, or path separators.
@@ -218,7 +265,7 @@ directories above are just for trying two identities on one machine; omit
 - [x] Project scaffolding: `pyproject.toml`, `requirements.txt`, `.gitignore`,
       `.gitattributes`, `.env.example`.
 
-**Done (session 2 — this session):**
+**Done (session 2):**
 
 - [x] `server/` — honest-but-curious relay (FastAPI + WebSockets): register, fetch
       bundle (consumes one OPK), send/deliver, presence, structured errors. In-memory
@@ -230,14 +277,32 @@ directories above are just for trying two identities on one machine; omit
       X3DH initiation, bidirectional conversation, matching fingerprints, relay sees
       only ciphertext, replay + tamper rejection.
 
+**Done (session 3):**
+
+- [x] `client/ui/` — Flet desktop GUI (`python -m client.ui`), layered for headless
+      testing: a Flet-free view-model (`state.py`) + controller (`controller.py`) and
+      a thin view (`app.py`). Identity setup, contacts, chat, presence, and a TOFU
+      fingerprint verify/warn dialog. UI state + controller unit-tested without a display.
+
+**Done (session 4):**
+
+- [x] `crypto_core.session` serialize/deserialize (pure) so sessions resume after a restart.
+- [x] `client/storage/` — encrypted-at-rest store: Argon2id passphrase KDF, SQLCipher
+      backend, and a plain-`sqlite3` + AES-256-GCM fallback. Persists identity, prekeys,
+      sessions, contacts, TOFU state, and message history; wrong passphrase rejected.
+
+**Done (session 5):**
+
+- [x] `desktop_app.py` + [build.yml](.github/workflows/build.yml) — `flet pack`
+      packaging into a standalone executable, built for Linux **and** Windows on CI
+      and uploaded as artifacts. Validated locally on Linux (single 61 MB binary).
+
 **Next:**
 
-- [ ] **Session 3** — Flet desktop UI: identity setup, contacts, chat, fingerprint
-      display/verification.
-- [ ] **Session 4** — Encrypted local storage (SQLCipher via `sqlcipher3-wheels`,
-      Argon2id-derived key) with the documented plain-sqlite + AES-GCM fallback.
-- [ ] **Session 5+** — File transfer, full Double Ratchet, PyInstaller `.exe` build
-      workflow on the Windows runner.
+- [ ] File transfer (the `FileChunk` schema exists; wire it through the session).
+- [ ] Full **Double Ratchet** (DH ratchet step) for post-compromise security
+      (extension points marked `# TODO: full Double Ratchet`).
+- [ ] App icon, signed installers, and a hosted relay deployment.
 
 ---
 
