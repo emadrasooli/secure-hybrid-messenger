@@ -28,6 +28,11 @@ from pydantic import (
 #: Current wire-protocol version. Bump on any breaking schema change.
 PROTOCOL_VERSION: int = 1
 
+#: Maximum size (bytes) of a single wire frame the relay accepts. Larger frames
+#: are rejected at the transport layer and by the server's read loop. This is a
+#: transport bound, not a schema change, so it does not affect PROTOCOL_VERSION.
+MAX_FRAME_BYTES: int = 256 * 1024
+
 
 # --------------------------------------------------------------------------- #
 # Base64 <-> bytes field type
@@ -245,8 +250,27 @@ ControlMessage = Annotated[
     Field(discriminator="type"),
 ]
 
+#: Messages the relay accepts from a client (it rejects anything else).
+ClientToServer = Annotated[
+    Union[RegisterRequest, FetchBundleRequest, SendMessageRequest],
+    Field(discriminator="type"),
+]
+
+#: Messages a client accepts from the relay.
+ServerToClient = Annotated[
+    Union[
+        RegisterResponse,
+        FetchBundleResponse,
+        DeliverMessage,
+        PresenceUpdate,
+        ErrorMessage,
+    ],
+    Field(discriminator="type"),
+]
+
 __all__ = [
     "PROTOCOL_VERSION",
+    "MAX_FRAME_BYTES",
     "Base64Bytes",
     "Key32",
     "Signature64",
@@ -267,4 +291,6 @@ __all__ = [
     "PresenceUpdate",
     "ErrorMessage",
     "ControlMessage",
+    "ClientToServer",
+    "ServerToClient",
 ]

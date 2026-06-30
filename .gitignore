@@ -26,6 +26,7 @@ ENV/
 *.key
 *.pem
 keystore/
+.keystore*/
 *.db
 *.sqlite
 *.sqlite3

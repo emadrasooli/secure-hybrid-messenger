@@ -134,8 +134,46 @@ mypy --strict crypto_core         # crypto_core must pass --strict
 The suite includes RFC/NIST known-answer tests (X25519 — RFC 7748, HKDF-SHA256 —
 RFC 5869, AES-256-GCM — GCM spec Test Case 16), a full X3DH handshake producing an
 identical shared secret on both sides, encrypt/decrypt round-trips, out-of-order
-delivery, tamper detection, replay rejection, JSON wire round-trips, and
-cross-platform writable-directory checks.
+delivery, tamper detection, replay rejection, JSON wire round-trips, a localhost
+relay + two-client integration test, and cross-platform writable-directory checks.
+
+---
+
+## Running the relay and CLI client
+
+The relay (honest-but-curious) and a headless CLI client are runnable as of
+session 2. With the venv activated, in **three terminals**:
+
+```bash
+# Terminal 1 — start the relay (defaults to 127.0.0.1:8765)
+python -m server
+
+# Terminal 2 — Alice
+python -m client --user-id alice --keystore ./.keystore-alice
+
+# Terminal 3 — Bob
+python -m client --user-id bob --keystore ./.keystore-bob
+```
+
+In a client, set a recipient and type to send:
+
+```
+/to bob           # Alice: choose recipient
+hello bob         # sends an end-to-end encrypted message to Bob
+/fp               # show known peer fingerprints (verify out-of-band, TOFU)
+/peers            # list online peers
+/quit
+```
+
+Configuration (host/port/URL/log level) can also come from environment variables —
+see [.env.example](.env.example). The server speaks `ws://` for local development;
+put a TLS-terminating reverse proxy in front for `wss://`. The `--keystore`
+directories above are just for trying two identities on one machine; omit
+`--keystore` to use the OS-standard location via `platform_paths`.
+
+> The keystore holds the identity private key in **plaintext** in session 2
+> (`# TODO: encrypt in session 4`). The `.keystore-*` dirs and `*.key` files are
+> gitignored.
 
 ---
 
@@ -166,7 +204,7 @@ cross-platform writable-directory checks.
 
 ## Project status
 
-**Done (session 1 — this session):**
+**Done (session 1):**
 
 - [x] `SPEC.md` — full protocol specification (threat model, primitives, byte-level
       message formats, X3DH, ratchet, replay protection, fingerprints).
@@ -180,10 +218,20 @@ cross-platform writable-directory checks.
 - [x] Project scaffolding: `pyproject.toml`, `requirements.txt`, `.gitignore`,
       `.gitattributes`, `.env.example`.
 
+**Done (session 2 — this session):**
+
+- [x] `server/` — honest-but-curious relay (FastAPI + WebSockets): register, fetch
+      bundle (consumes one OPK), send/deliver, presence, structured errors. In-memory
+      state with an offline message queue. Run with `python -m server`.
+- [x] `client/cli.py` — `MessengerClient` async core (identity load/create, X3DH
+      session setup, send/receive, TOFU fingerprints) + interactive CLI
+      (`python -m client`).
+- [x] `tests/test_integration.py` — localhost relay + two clients: offline→online
+      X3DH initiation, bidirectional conversation, matching fingerprints, relay sees
+      only ciphertext, replay + tamper rejection.
+
 **Next:**
 
-- [ ] **Session 2** — Relay server (FastAPI + WebSockets) + minimal CLI client +
-      localhost integration test (two clients exchange an encrypted message).
 - [ ] **Session 3** — Flet desktop UI: identity setup, contacts, chat, fingerprint
       display/verification.
 - [ ] **Session 4** — Encrypted local storage (SQLCipher via `sqlcipher3-wheels`,
