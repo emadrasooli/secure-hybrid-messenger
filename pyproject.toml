@@ -89,3 +89,8 @@ strict = true
 [[tool.mypy.overrides]]
 module = ["nacl.*"]
 ignore_missing_imports = true
+
+# Flet and sqlcipher3 ship incomplete/no type information; treat as untyped.
+[[tool.mypy.overrides]]
+module = ["flet.*", "sqlcipher3.*"]
+ignore_missing_imports = true

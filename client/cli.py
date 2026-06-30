@@ -21,6 +21,7 @@ import asyncio
 import logging
 import os
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 from websockets.asyncio.client import ClientConnection, connect as ws_connect
@@ -139,6 +140,9 @@ class MessengerClient:
         self.peer_fingerprints: dict[str, str] = {}  # TOFU: peer_id -> fingerprint
         self.online_peers: set[str] = set()
         self.inbox: "asyncio.Queue[tuple[str, bytes]]" = asyncio.Queue()
+        # Optional hook (peer_id, online) fired on presence changes, so a UI can
+        # react without polling. Set by the controller; default no-op.
+        self.on_presence: Callable[[str, bool], None] | None = None
 
         self._ws: ClientConnection | None = None
         self._recv_task: asyncio.Task[None] | None = None
@@ -236,6 +240,8 @@ class MessengerClient:
                 self.online_peers.add(message.user_id)
             else:
                 self.online_peers.discard(message.user_id)
+            if self.on_presence is not None:
+                self.on_presence(message.user_id, message.online)
 
     async def _handle_deliver(self, message: DeliverMessage) -> None:
         peer_id = message.sender_id
