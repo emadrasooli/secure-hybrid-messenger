@@ -16,10 +16,15 @@ the JSON ``EncryptedEnvelope`` wire model in :mod:`shared.protocol`.
 
 from __future__ import annotations
 
+import base64
+import json
 from dataclasses import dataclass
 
 from crypto_core import primitives
 from crypto_core.exceptions import MaxSkipExceededError, ReplayError, SessionError
+
+# Version tag for the serialized session blob (see serialize/deserialize).
+_SESSION_BLOB_VERSION = 1
 
 # Maximum number of message keys retained for out-of-order / skipped messages.
 # Bounds memory and replay-cache DoS (SPEC §8.3).
@@ -33,6 +38,16 @@ _CHAIN_SALT = b"\x00" * primitives.HASH_LEN
 # Ratchet-step constants (SPEC §8.1): message key vs. next chain key.
 _RATCHET_MESSAGE_KEY = b"\x01"
 _RATCHET_NEXT_CHAIN = b"\x02"
+
+
+def _b64encode(data: bytes) -> str:
+    """Encode bytes as standard base64 (for the JSON session blob)."""
+    return base64.b64encode(data).decode("ascii")
+
+
+def _b64decode(value: str) -> bytes:
+    """Decode standard base64 from the JSON session blob."""
+    return base64.b64decode(value)
 
 
 def _kdf_chain(chain_key: bytes) -> tuple[bytes, bytes]:
@@ -194,6 +209,75 @@ class Session:
         self._recv_counter = counter
         self._skipped.update(newly_skipped)
         return plaintext
+
+    # ----------------------------------------------------------------------- #
+    # Persistence (pure: bytes in / bytes out; the storage layer encrypts these)
+    # ----------------------------------------------------------------------- #
+    def serialize(self) -> bytes:
+        """Serialize the full session state to a JSON blob (UTF-8 bytes).
+
+        Invariant: the blob contains live chain keys and cached message keys —
+        it is **secret**. The caller MUST store it only inside the encrypted
+        keystore/database, never in plaintext. Round-trips with :meth:`deserialize`.
+        """
+        state = {
+            "version": _SESSION_BLOB_VERSION,
+            "send_chain_key": _b64encode(self._send_chain_key),
+            "recv_chain_key": _b64encode(self._recv_chain_key),
+            "associated_data": _b64encode(self.associated_data),
+            "send_counter": self._send_counter,
+            "recv_counter": self._recv_counter,
+            "skipped": {
+                str(number): _b64encode(key) for number, key in self._skipped.items()
+            },
+            "our_ratchet_public": (
+                None if self.our_ratchet_public is None else _b64encode(self.our_ratchet_public)
+            ),
+            "their_ratchet_public": (
+                None
+                if self.their_ratchet_public is None
+                else _b64encode(self.their_ratchet_public)
+            ),
+        }
+        return json.dumps(state, separators=(",", ":")).encode("utf-8")
+
+    @classmethod
+    def deserialize(cls, blob: bytes) -> "Session":
+        """Reconstruct a session from :meth:`serialize` output.
+
+        Invariant: a malformed or wrong-version blob raises
+        :class:`~crypto_core.exceptions.SessionError` rather than producing a
+        partially-initialised session.
+        """
+        try:
+            obj = json.loads(blob.decode("utf-8"))
+            if not isinstance(obj, dict) or obj.get("version") != _SESSION_BLOB_VERSION:
+                raise SessionError("unsupported session blob version")
+            send_chain_key = _b64decode(obj["send_chain_key"])
+            recv_chain_key = _b64decode(obj["recv_chain_key"])
+            associated_data = _b64decode(obj["associated_data"])
+            if len(send_chain_key) != primitives.KEY_LEN or len(recv_chain_key) != primitives.KEY_LEN:
+                raise SessionError("session blob has malformed chain keys")
+            session = cls(
+                send_chain_key=send_chain_key,
+                recv_chain_key=recv_chain_key,
+                associated_data=associated_data,
+            )
+            session._send_counter = int(obj["send_counter"])
+            session._recv_counter = int(obj["recv_counter"])
+            session._skipped = {
+                int(number): _b64decode(key)
+                for number, key in dict(obj["skipped"]).items()
+            }
+            our = obj["our_ratchet_public"]
+            their = obj["their_ratchet_public"]
+            session.our_ratchet_public = None if our is None else _b64decode(our)
+            session.their_ratchet_public = None if their is None else _b64decode(their)
+            return session
+        except SessionError:
+            raise
+        except (ValueError, KeyError, TypeError) as exc:
+            raise SessionError("could not deserialize session blob") from exc
 
     # ----------------------------------------------------------------------- #
     # Double Ratchet extension points (not implemented in this session)

@@ -13,10 +13,12 @@ only translates between user actions / network events and the view-model, and
 from __future__ import annotations
 
 import logging
+import time
 from collections.abc import Callable
 
 from client.cli import MessengerClient
-from client.ui.state import AppState
+from client.storage.store import ContactRecord, MessageStore
+from client.ui.state import AppState, Direction
 
 logger = logging.getLogger(__name__)
 
@@ -29,11 +31,54 @@ class UIController:
         self.state = state
         #: Set by the view to refresh the screen after any state change.
         self.on_change: Callable[[], None] = lambda: None
-        #: Optional persistence hooks, wired in session 4 (see storage layer).
+        #: Optional persistence hooks (wired by :meth:`attach_store`).
         self.persist_message: Callable[[str, str, str], None] | None = None
         self.persist_contact: Callable[[str], None] | None = None
         # Surface presence changes from the client into the view-model.
         self.client.on_presence = self._on_presence
+
+    def attach_store(self, store: MessageStore) -> None:
+        """Persist conversation state to ``store`` and hydrate prior history from it.
+
+        Crypto state (identity, prekeys, sessions) is persisted by the
+        :class:`MessengerClient` itself; this wires the *conversation* state
+        (contacts, messages, verification flags) and reloads it on startup.
+        """
+        self.persist_message = lambda peer, direction, text: store.add_message(
+            peer, direction, text, time.time()
+        )
+
+        def _persist_contact(peer: str) -> None:
+            contact = self.state.contacts.get(peer)
+            if contact is None:
+                return
+            store.upsert_contact(
+                ContactRecord(
+                    user_id=peer,
+                    dh_public=None,
+                    signing_public=None,
+                    fingerprint=contact.fingerprint,
+                    verified=contact.verified,
+                    fingerprint_changed=contact.fingerprint_changed,
+                )
+            )
+
+        self.persist_contact = _persist_contact
+        self._hydrate_from_store(store)
+
+    def _hydrate_from_store(self, store: MessageStore) -> None:
+        for record in store.load_contacts():
+            contact = self.state.get_or_create_contact(record.user_id)
+            contact.fingerprint = record.fingerprint
+            contact.verified = record.verified
+            contact.fingerprint_changed = record.fingerprint_changed
+            for message in store.load_messages(record.user_id):
+                direction: Direction = (
+                    "sent" if message.direction == "sent" else "received"
+                )
+                self.state.append_message(
+                    record.user_id, direction, message.text, message.timestamp
+                )
 
     def _notify(self) -> None:
         self.on_change()

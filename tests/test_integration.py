@@ -18,8 +18,11 @@ import dataclasses
 
 import pytest
 
+from pathlib import Path
+
 from client.cli import MessengerClient, encrypted_to_envelope
 from client.identity_store import load_or_create_identity
+from client.storage.store import MessageStore
 from crypto_core.identity import IdentityKeyPair
 from server.app import RelayHub
 from shared.protocol import SendMessageRequest
@@ -165,3 +168,56 @@ def test_identity_persists_across_loads(tmp_path) -> None:  # type: ignore[no-un
     second = load_or_create_identity(keystore)
     assert first.fingerprint() == second.fingerprint()
     assert (keystore / "identity.key").exists()
+
+
+@pytest.mark.asyncio
+async def test_persistence_resumes_session_after_restart(
+    relay: tuple[str, RelayHub], tmp_path: Path
+) -> None:
+    """An established session survives an app restart (no new X3DH needed)."""
+    url, _hub = relay
+
+    # ---- First run: establish + persist a session on both sides. ----
+    alice_store = MessageStore.open_or_create(tmp_path / "alice.db", "pw-a")
+    bob_store = MessageStore.open_or_create(tmp_path / "bob.db", "pw-b")
+    alice_id = IdentityKeyPair.generate()
+    bob_id = IdentityKeyPair.generate()
+    alice_store.save_identity(alice_id)
+    bob_store.save_identity(bob_id)
+
+    alice1 = MessengerClient("alice", alice_id, url, store=alice_store)
+    bob1 = MessengerClient("bob", bob_id, url, store=bob_store)
+    await alice1.connect()
+    await bob1.connect()
+    await alice1.send("bob", b"before restart")
+    assert (await _next(bob1)) == ("alice", b"before restart")
+    await alice1.disconnect()
+    await bob1.disconnect()
+    alice_store.close()
+    bob_store.close()
+
+    # ---- Restart: reopen the stores from disk and rebuild the clients. ----
+    alice_store2 = MessageStore.open_or_create(tmp_path / "alice.db", "pw-a")
+    bob_store2 = MessageStore.open_or_create(tmp_path / "bob.db", "pw-b")
+    alice_id2 = alice_store2.load_identity()
+    bob_id2 = bob_store2.load_identity()
+    assert alice_id2 is not None and bob_id2 is not None
+    assert alice_id2.fingerprint() == alice_id.fingerprint()  # identity persisted
+
+    alice2 = MessengerClient("alice", alice_id2, url, store=alice_store2)
+    bob2 = MessengerClient("bob", bob_id2, url, store=bob_store2)
+    # Sessions were restored from disk — no fresh handshake required.
+    assert "bob" in alice2.sessions
+    assert "alice" in bob2.sessions
+
+    await alice2.connect()
+    await bob2.connect()
+    await alice2.send("bob", b"after restart")
+    assert (await _next(bob2)) == ("alice", b"after restart")
+    await bob2.send("alice", b"reply after restart")
+    assert (await _next(alice2)) == ("bob", b"reply after restart")
+
+    await alice2.disconnect()
+    await bob2.disconnect()
+    alice_store2.close()
+    bob_store2.close()

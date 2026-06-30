@@ -151,3 +151,39 @@ def test_negative_message_number_rejected() -> None:
 def test_from_shared_key_rejects_wrong_length() -> None:
     with pytest.raises(SessionError):
         Session.from_shared_key(b"\x00" * 31, b"ad", is_initiator=True)
+
+
+def test_serialize_resumes_conversation() -> None:
+    alice, bob = _establish_sessions()
+    assert bob.decrypt(alice.encrypt(b"m0")) == b"m0"
+    # Simulate an app restart: both sides persist and reload their sessions.
+    alice2 = Session.deserialize(alice.serialize())
+    bob2 = Session.deserialize(bob.serialize())
+    assert bob2.decrypt(alice2.encrypt(b"m1")) == b"m1"
+    assert alice2.decrypt(bob2.encrypt(b"r1")) == b"r1"
+
+
+def test_serialize_preserves_skipped_keys() -> None:
+    alice, bob = _establish_sessions()
+    e0 = alice.encrypt(b"zero")
+    e1 = alice.encrypt(b"one")
+    e2 = alice.encrypt(b"two")
+    bob.decrypt(e2)  # caches keys for 0 and 1
+    assert bob.skipped_count == 2
+    restored = Session.deserialize(bob.serialize())
+    assert restored.skipped_count == 2
+    assert restored.decrypt(e0) == b"zero"
+    assert restored.decrypt(e1) == b"one"
+
+
+def test_serialize_round_trip_is_stable() -> None:
+    alice, _bob = _establish_sessions()
+    blob = alice.serialize()
+    assert Session.deserialize(blob).serialize() == blob
+
+
+def test_deserialize_rejects_garbage() -> None:
+    with pytest.raises(SessionError):
+        Session.deserialize(b"not json at all")
+    with pytest.raises(SessionError):
+        Session.deserialize(b'{"version": 999}')

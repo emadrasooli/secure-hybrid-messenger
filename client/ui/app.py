@@ -19,9 +19,10 @@ from pathlib import Path
 import flet as ft
 
 from client.cli import MessengerClient
-from client.identity_store import load_or_create_identity
+from client.storage.store import MessageStore, WrongPassphraseError
 from client.ui.controller import UIController
 from client.ui.state import AppState, Contact, Message
+from crypto_core.identity import IdentityKeyPair
 
 logger = logging.getLogger(__name__)
 
@@ -126,6 +127,13 @@ class MessengerApp:
         self.server_field = ft.TextField(
             label="Relay URL", value=default_server_url, width=320
         )
+        self.passphrase_field = ft.TextField(
+            label="Keystore passphrase",
+            password=True,
+            can_reveal_password=True,
+            width=320,
+            helper_text="Encrypts your identity, keys, and message history at rest.",
+        )
         self.setup_status = ft.Text(color=_WARNING_COLOR)
 
         # Main-view controls (created in _show_main_view).
@@ -155,6 +163,7 @@ class MessengerApp:
                         ft.Text("End-to-end encrypted chat (academic project)."),
                         self.user_id_field,
                         self.server_field,
+                        self.passphrase_field,
                         ft.ElevatedButton("Connect", icon=ft.Icons.LOGIN, on_click=self._on_connect_click),
                         self.setup_status,
                     ],
@@ -269,17 +278,28 @@ class MessengerApp:
     async def _connect(self) -> None:
         user_id = (self.user_id_field.value or "").strip()
         server_url = (self.server_field.value or "").strip()
-        if not user_id or not server_url:
-            self.setup_status.value = "Enter a user id and relay URL."
+        passphrase = self.passphrase_field.value or ""
+        if not user_id or not server_url or not passphrase:
+            self.setup_status.value = "Enter a user id, relay URL, and passphrase."
             self.page.update()
             return
         try:
-            identity = load_or_create_identity(self.keystore_base / sanitize_user_id(user_id))
-            client = MessengerClient(user_id, identity, server_url)
+            db_path = self.keystore_base / sanitize_user_id(user_id) / "messenger.db"
+            store = MessageStore.open_or_create(db_path, passphrase)
+            identity = store.load_identity()
+            if identity is None:
+                identity = IdentityKeyPair.generate()
+                store.save_identity(identity)
+            client = MessengerClient(user_id, identity, server_url, store=store)
             state = AppState(user_id, identity.fingerprint())
             self.controller = UIController(client, state)
+            self.controller.attach_store(store)  # hydrate history + persist changes
             self.controller.on_change = self._refresh
             await self.controller.connect()
+        except WrongPassphraseError:
+            self.setup_status.value = "Wrong passphrase for this user id's keystore."
+            self.page.update()
+            return
         except Exception as exc:  # noqa: BLE001 - surface any setup failure to the user
             logger.exception("connect failed")
             self.setup_status.value = f"Could not connect: {exc}"

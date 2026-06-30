@@ -23,6 +23,7 @@ import os
 import sys
 from collections.abc import Callable
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from websockets.asyncio.client import ClientConnection, connect as ws_connect
 from websockets.exceptions import ConnectionClosed
@@ -54,6 +55,9 @@ from shared.protocol import (
     ServerToClient,
 )
 from pydantic import TypeAdapter
+
+if TYPE_CHECKING:
+    from client.storage.store import MessageStore
 
 logger = logging.getLogger(__name__)
 
@@ -124,19 +128,36 @@ class MessengerClient:
         server_url: str,
         *,
         one_time_prekey_count: int = _DEFAULT_OPK_COUNT,
+        store: "MessageStore | None" = None,
     ) -> None:
         self.user_id = user_id
         self.identity = identity
         self.server_url = server_url
+        self.store = store
 
-        # Long-lived prekeys (reused across reconnects).
-        self.signed_prekey = SignedPreKey.generate(identity, key_id=1)
-        self.one_time_prekeys: dict[int, OneTimePreKey] = {
-            opk.key_id: opk
-            for opk in generate_one_time_prekeys(1, one_time_prekey_count)
-        }
+        # Long-lived prekeys (reused across reconnects) and any prior sessions.
+        # With a store they are loaded from disk so a restart can resume sessions
+        # and still answer handshakes that used previously-published prekeys.
+        if store is not None:
+            signed_prekey = store.load_signed_prekey()
+            if signed_prekey is None:
+                signed_prekey = SignedPreKey.generate(identity, key_id=1)
+                store.save_signed_prekey(signed_prekey)
+            self.signed_prekey = signed_prekey
+            self.one_time_prekeys = store.load_one_time_prekeys()
+            if not self.one_time_prekeys:
+                generated = generate_one_time_prekeys(1, one_time_prekey_count)
+                store.save_one_time_prekeys(generated)
+                self.one_time_prekeys = {opk.key_id: opk for opk in generated}
+            self.sessions = store.load_sessions()
+        else:
+            self.signed_prekey = SignedPreKey.generate(identity, key_id=1)
+            self.one_time_prekeys = {
+                opk.key_id: opk
+                for opk in generate_one_time_prekeys(1, one_time_prekey_count)
+            }
+            self.sessions = {}
 
-        self.sessions: dict[str, Session] = {}
         self.peer_fingerprints: dict[str, str] = {}  # TOFU: peer_id -> fingerprint
         self.online_peers: set[str] = set()
         self.inbox: "asyncio.Queue[tuple[str, bytes]]" = asyncio.Queue()
@@ -243,6 +264,11 @@ class MessengerClient:
             if self.on_presence is not None:
                 self.on_presence(message.user_id, message.online)
 
+    def _persist_session(self, peer_id: str) -> None:
+        """Persist a session's current state if a store is attached (no-op otherwise)."""
+        if self.store is not None and peer_id in self.sessions:
+            self.store.save_session(peer_id, self.sessions[peer_id])
+
     async def _handle_deliver(self, message: DeliverMessage) -> None:
         peer_id = message.sender_id
         payload = message.payload
@@ -258,6 +284,7 @@ class MessengerClient:
         except CryptoError as exc:
             logger.warning("failed to process message from %s: %s", peer_id, exc)
             return
+        self._persist_session(peer_id)  # receive advanced the chain
         await self.inbox.put((peer_id, plaintext))
 
     def _accept_initial(self, initial: InitialMessage) -> bytes:
@@ -274,6 +301,9 @@ class MessengerClient:
                     f"one-time prekey {initial.one_time_prekey_id} unknown or already used"
                 )
             opk_private = opk.private
+            # A one-time prekey is single-use: remove it from the store too.
+            if self.store is not None:
+                self.store.delete_one_time_prekey(initial.one_time_prekey_id)
 
         result = x3dh_respond(
             self.identity,
@@ -289,7 +319,9 @@ class MessengerClient:
         self.peer_fingerprints[initial.sender_id] = _fingerprint_of(
             initial.identity_key, initial.signing_key
         )
-        return session.decrypt(envelope_to_encrypted(initial.message))
+        plaintext = session.decrypt(envelope_to_encrypted(initial.message))
+        self._persist_session(initial.sender_id)
+        return plaintext
 
     # ---- public send API ------------------------------------------------- #
     async def send(self, peer_id: str, plaintext: bytes) -> None:
@@ -298,6 +330,7 @@ class MessengerClient:
             await self._initiate_session(peer_id, plaintext)
             return
         enc = self.sessions[peer_id].encrypt(plaintext)
+        self._persist_session(peer_id)  # send advanced the chain
         envelope = encrypted_to_envelope(enc, self.user_id, peer_id)
         await self._send(SendMessageRequest(recipient_id=peer_id, payload=envelope))
 
@@ -314,6 +347,7 @@ class MessengerClient:
             bundle.identity_key, bundle.signing_key
         )
         enc = session.encrypt(first_plaintext)
+        self._persist_session(peer_id)
         envelope = encrypted_to_envelope(enc, self.user_id, peer_id)
         initial = InitialMessage(
             sender_id=self.user_id,
